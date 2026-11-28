@@ -192,6 +192,7 @@
     }
     try{
       const remote=await v9GetState();
+      if(v9Busy||v9Dirty||Number(remote.revision||0)<v9Revision)return false;
       v9ApplyRemote(remote);
       if(showMessage)alert('Protected cloud data is current.');
       return true;
@@ -206,6 +207,7 @@
     if(!v9Ready||v9Busy||document.hidden)return;
     try{
       const remote=await v9GetState();
+      if(v9Busy||!v9Ready)return;
       v9ReadOnly=false;
       const rr=Number(remote.revision||0);
       if(rr>v9Revision){
@@ -328,6 +330,262 @@
     }
   },true);
 
+  function approvedRequestDialog(api, confirmImport) {
+    const listPath = "/api/work-order-drafts/approved";
+    const dateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "America/New_York" });
+    const dialog = document.createElement("dialog");
+    dialog.id = "bppApprovedRequests";
+    dialog.setAttribute("aria-labelledby", "bppApprovedTitle");
+    const heading = element("h2", "Approved requests");
+    heading.id = "bppApprovedTitle";
+    const header = element("header");
+    const close = button("Close", () => dialog.close(), "secondary");
+    header.append(heading, close);
+    const content = element("section");
+    const status = element("p");
+    status.setAttribute("role", "status");
+    status.className = "import-status";
+    dialog.append(header, content, status);
+    const style = document.createElement("style");
+    style.textContent = `
+      #bppApprovedRequests{width:min(680px,calc(100% - 24px));max-height:90vh;padding:0;
+        border:1px solid #c5d5cb;border-radius:16px;background:#f4f8f5;color:#173a29;box-sizing:border-box}
+      #bppApprovedRequests::backdrop{background:#13291dd0}
+      #bppApprovedRequests header{display:flex;align-items:center;justify-content:space-between;gap:12px;
+        background:#173a29;color:#fff;padding:16px 22px}
+      #bppApprovedRequests h2{margin:0;color:inherit;font-size:1.25rem}
+      #bppApprovedRequests section{padding:16px 22px}
+      #bppApprovedRequests article{background:#fff;border:1px solid #d6e2da;border-radius:12px;
+        padding:13px 15px;margin:0 0 10px;overflow-wrap:anywhere}
+      #bppApprovedRequests article h3{margin:0 0 5px;font-size:1rem}
+      #bppApprovedRequests article p{margin:5px 0 9px;line-height:1.4}
+      #bppApprovedRequests small{color:#495d51;display:block;margin-bottom:9px}
+      #bppApprovedRequests dl{display:grid;grid-template-columns:max-content 1fr;gap:7px 12px;margin:9px 0 14px}
+      #bppApprovedRequests dt{font-weight:650}
+      #bppApprovedRequests dd{margin:0;overflow-wrap:anywhere}
+      #bppApprovedRequests .import-buttons{display:flex;flex-wrap:wrap;gap:9px;margin-top:12px}
+      #bppApprovedRequests .import-status{min-height:1.4em;margin:0;padding:0 22px 14px;color:#764318}
+      #bppApprovedRequests button:focus-visible{outline:3px solid #538269;outline-offset:2px}
+    `;
+    document.head.append(style);
+    document.body.append(dialog);
+
+    let requestId = 0;
+    let saving = false;
+    dialog.addEventListener("close", () => { requestId++; });
+    dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+
+    function element(tag, text = "") {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      return node;
+    }
+
+    function button(label, action, styleName = "") {
+      const node = element("button", label);
+      node.type = "button";
+      node.className = styleName;
+      node.addEventListener("click", action);
+      return node;
+    }
+
+    function actions(...buttons) {
+      const region = element("div");
+      region.className = "import-buttons";
+      region.append(...buttons);
+      return region;
+    }
+
+    function active(id) {
+      return dialog.open && requestId === id;
+    }
+
+    function visibleError(error) {
+      if (error.status === 401) return "Your Suite session expired. Sign in again to continue.";
+      if (error.status === 403) return "A Suite administrator must import approved requests.";
+      return error.message || "The request could not be completed.";
+    }
+
+    async function showList(page = null) {
+      const id = ++requestId;
+      content.replaceChildren();
+      status.textContent = "Loading Board-approved requests…";
+      const query = page ? "?" + new URLSearchParams({ beforeDate: page.beforeDate, beforeId: page.beforeId }) : "";
+      try {
+        const data = await api(listPath + query);
+        if (!active(id)) return;
+        status.textContent = "";
+        if (!data.drafts.length) content.append(element("p", "No approved requests on this page."));
+        for (const draft of data.drafts) {
+          const card = element("article");
+          const reviewedAt = new Date(draft.reviewedAt);
+          const reviewedDate = Number.isFinite(reviewedAt.getTime()) ? dateFormat.format(reviewedAt) : "";
+          const priority = draft.priority.charAt(0).toUpperCase() + draft.priority.slice(1);
+          card.append(element("h3", draft.location), element("small", [draft.category, priority, reviewedDate].filter(Boolean).join(" · ")));
+          card.append(element("p", draft.summary), element("small", "Approved by " + draft.reviewer));
+          if (draft.workOrderId) card.append(element("strong", "Imported as " + draft.workOrderId));
+          else card.append(button("Preview work order", () => showPreview(draft.draftId), "secondary"));
+          content.append(card);
+        }
+        if (page || data.next) {
+          const navigation = actions();
+          if (page) navigation.append(button("First page", () => showList(), "secondary"));
+          if (data.next) navigation.append(button("Older requests", () => showList(data.next), "secondary"));
+          content.append(navigation);
+        }
+      } catch (error) {
+        if (!active(id)) return;
+        status.textContent = visibleError(error);
+        content.append(button("Try again", () => showList(page), "secondary"));
+      }
+    }
+
+    function showReceipt(receipt, refreshed) {
+      const label = receipt.alreadyImported ? "Already imported as " : "Work order created ";
+      content.replaceChildren(element("h3", label + receipt.workOrderId),
+        actions(button("Approved requests", () => showList(), "secondary")));
+      status.textContent = refreshed === false ? "The Work Orders list will update when the Suite refreshes." : "";
+    }
+
+    async function showPreview(draftId, notice = "") {
+      const id = ++requestId;
+      content.replaceChildren();
+      status.textContent = "Preparing your work-order preview…";
+      try {
+        const { preview } = await api("/api/work-order-drafts/" + encodeURIComponent(draftId) + "/import");
+        if (!active(id)) return;
+        if (preview.alreadyImported) {
+          showReceipt(preview);
+          return;
+        }
+        const order = preview.workOrder;
+        const card = element("article");
+        card.append(element("h3", "Work-order preview"));
+        const fields = element("dl");
+        const values = [["Order", order.id], ["Location", order.location], ["Category", order.category],
+          ["Priority", order.priority], ["Status", order.status], ["Issue", order.issue],
+          ["Request", preview.sourceId], ["Approved by", preview.reviewedBy]];
+        for (const [name, value] of values) fields.append(element("dt", name), element("dd", value));
+        card.append(fields);
+        const create = button("Create work order", async () => {
+          if (saving) return;
+          saving = true;
+          for (const control of dialog.querySelectorAll("button")) control.disabled = true;
+          status.textContent = "Creating the work order…";
+          try {
+            const { receipt, refreshed } = await confirmImport(draftId, {
+              expectedRevision: preview.baseRevision,
+              confirmation: preview.confirmation,
+              explicitConfirmation: true,
+            });
+            showReceipt(receipt, refreshed);
+          } catch (error) {
+            if (error.status === 409 && ["REVISION_CONFLICT", "PREVIEW_CHANGED", "NOT_VERIFIED", "SOURCE_ALREADY_IMPORTED"].includes(error.body?.code)) {
+              await showPreview(draftId, "The request or Suite changed. Review the latest preview before creating the order.");
+            } else {
+              status.textContent = error.status === undefined || error.status >= 500
+                ? "The result is uncertain. Try the same confirmation again to check for a saved order."
+                : visibleError(error);
+              create.textContent = "Retry confirmation";
+            }
+          } finally {
+            saving = false;
+            for (const control of dialog.querySelectorAll("button")) control.disabled = false;
+          }
+        });
+        content.append(card, actions(button("Back", () => showList(), "secondary"), create));
+        status.textContent = notice;
+      } catch (error) {
+        if (!active(id)) return;
+        status.textContent = visibleError(error);
+        content.append(button("Back to approved requests", () => showList(), "secondary"));
+      }
+    }
+
+    return function open() {
+      if (dialog.open) return;
+      dialog.showModal();
+      showList();
+    };
+  }
+
+  function installApprovedRequests() {
+    let openApprovedRequests;
+    function mount() {
+      const add = document.querySelector("#viewRoot #addBtn");
+      if (!add || document.getElementById("bppOpenApprovedRequests")) return;
+      const button = document.createElement("button");
+      button.id = "bppOpenApprovedRequests";
+      button.className = "secondary";
+      button.type = "button";
+      button.textContent = "Approved requests";
+      button.onclick = () => {
+        openApprovedRequests ??= approvedRequestDialog(v9Api, confirmApprovedRequest);
+        openApprovedRequests();
+      };
+      add.before(button);
+    }
+
+    const renderModule = renderCrudModule;
+    renderCrudModule = function(key, ...args) {
+      const result = renderModule.call(this, key, ...args);
+      if (key === "maintenance") mount();
+      return result;
+    };
+    if (activeView === "maintenance") mount();
+  }
+
+  async function confirmApprovedRequest(draftId, body) {
+    const editorOpen = () => !!document.getElementById("recordDialog")?.open;
+    if (!v9Ready || v9ReadOnly || v9Dirty || v9Busy || editorOpen()) {
+      const error = new Error("Finish any edits and wait for the Suite to finish syncing before you confirm.");
+      error.status = 409;
+      throw error;
+    }
+    const session = v9Key;
+    v9Busy = true;
+    try {
+      const result = await v9Api("/api/work-order-drafts/" + encodeURIComponent(draftId) + "/import",
+        { method: "POST", body: JSON.stringify(body) });
+      let refreshed = false;
+      if (!v9Dirty && !editorOpen() && v9Key === session) {
+        try {
+          const remote = await v9GetState();
+          if (!v9Dirty && !editorOpen() && v9Key === session &&
+              Number(remote.revision) >= Math.max(v9Revision, result.receipt.revision)) {
+            v9ApplyRemote(remote);
+            refreshed = true;
+          }
+        } catch {
+          // The receipt is valid even when a subsequent refresh needs to wait.
+        }
+      }
+      return { ...result, refreshed };
+    } finally {
+      v9Busy = false;
+    }
+  }
+
+
+  function workOrderCsvCell(value) {
+    let text = String(value);
+    const numeric = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text);
+    if (!numeric && (/^[\t\r\n]/.test(text) || /^\s*[=+\-@＝＋－＠]/u.test(text))) {
+      text = "'" + text;
+    }
+    return '"' + text.replaceAll('"', '""') + '"';
+  }
+
+  function installWorkOrderCsv() {
+    const previousExport = exportCsv;
+    exportCsv = function(key) {
+      if (key !== "maintenance") return previousExport(key);
+      const fields = modules.maintenance.fields.map(([name]) => name);
+      const rows = [fields, ...(state.maintenance || []).map(order => fields.map(field => order[field] || ""))];
+      download("BPP_maintenance.csv", rows.map(row => row.map(workOrderCsvCell).join(",")).join("\n"), "text/csv");
+    };
+  }
+
   async function v9Boot(){
     // Fail closed: a candidate accidentally hosted on a staging or third-party
     // origin must never send authenticated requests to production.
@@ -408,6 +666,8 @@
       document.title='Brewer Park Place Management Suite — Protected Cloud';
       v9OverlayClose();
       v9StartPolling();
+      installWorkOrderCsv();
+      if (currentUser.canImportApproved === true) installApprovedRequests();
       // Replace the old client-side SHA-256 account forms with server-only
       // credential creation/reset. Do not preserve user-entered PIN in state.
       accessShowUserForm=function(){
@@ -498,7 +758,8 @@
             const friendlyAction={
               'save':'Record updated','user-created':'User added',
               'pin-reset':'PIN reset','test-enrollment-confirmed':'Test sign-in confirmed',
-              'bootstrap':'Database initialized','restore':'Database restored'
+              'bootstrap':'Database initialized','restore':'Database restored',
+              'work-order-import':'Work order imported'
             };
             const headers=['Date','User','Action','Record','Changes'];
             const table=document.createElement('table');
