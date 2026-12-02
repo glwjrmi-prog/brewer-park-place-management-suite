@@ -211,8 +211,8 @@
       v9ReadOnly=false;
       const rr=Number(remote.revision||0);
       if(rr>v9Revision){
-        const dlg=document.getElementById('recordDialog');
-        if(v9Dirty||dlg?.open){
+        const editorOpen=document.querySelector('#recordDialog[open], #bppPropertyRecordEditor[open]');
+        if(v9Dirty||editorOpen){
           v9Status(`Newer cloud revision ${rr} available · finish or cancel current edit`,'warn');
           return;
         }
@@ -661,6 +661,14 @@
       };
       // Switching users also ends the current cloud session.
       auditChangeUser=accessSignOut;
+      window.installPropertyRecords?.(async (overrides, reason, baseRevision) => {
+        if (v9Dirty || v9Busy) throw new Error('Wait for the Suite to finish syncing and try again.');
+        if (baseRevision !== v9Revision) throw new Error('Reopen the location to edit the latest version.');
+        // Some legacy views initialize record fields during rendering. Keep those
+        // in-memory defaults out of this location-only change.
+        const stored = v9LastRemote;
+        return v9Commit({ ...stored, meta: { ...stored?.meta, propertyLocationOverrides: overrides } }, reason);
+      });
       v9ApplyRemote(remote,{renderNow:true});
       v9Ready=true;v9ReadOnly=false;
       document.title='Brewer Park Place Management Suite — Protected Cloud';
