@@ -96,6 +96,11 @@ textarea{min-height:86px;resize:vertical}
   border-radius:5px;
 }
 body.field-mode .map-wrap{outline:4px solid #f0b429;outline-offset:-4px} body.field-mode .field-mode-card{border:2px solid #f0b429}.field-banner{background:#fff5d6;border:1px solid #e2b94f;border-radius:7px;padding:8px;color:#604b12;font-size:12px} body.field-mode #stage{cursor:crosshair}
+.btn.danger{color:#a12821;border-color:#e2b9b5}
+.field-mode-card .btn:disabled{opacity:.55;cursor:default}
+.removed-assets{margin-top:10px;font-size:13px}
+.removed-assets summary{cursor:pointer;font-weight:700}
+.removed-assets-list{max-height:220px;overflow:auto;margin-top:9px}
 .legacy-placement{display:none}
 .progress-row{padding:7px 0;border-bottom:1px solid #e4ece8}.progress-row:last-child{border-bottom:0}
 .progress-head{display:flex;justify-content:space-between;gap:8px;font-size:12px}.progress-head span{color:#64756c}
@@ -142,11 +147,16 @@ body.field-mode .map-wrap{outline:4px solid #f0b429;outline-offset:-4px} body.fi
 </div></div></div>
 <div class="section-title">FIELD MODE</div><div class="card field-mode-card"><div class="card-bd">
 <button class="btn primary" id="fieldModeToggle" style="width:100%">Enter Field Mode</button>
-<div id="fieldModePanel" style="display:none;margin-top:8px"><div class="field-banner"><b>FIELD MODE ACTIVE</b><br><b>New asset:</b> tap its location on the map first. <b>Existing asset:</b> select it to verify or correct its location.</div>
+<div id="fieldModePanel" style="display:none;margin-top:8px"><div class="field-banner"><b>FIELD MODE ACTIVE</b><br><b>New asset:</b> tap its location on the map first. <b>Existing asset:</b> select it to verify, move, or remove it.</div>
 <button class="btn" id="verifySelectedToday" style="width:100%;margin-top:7px">✓ Field Verify Selected Today</button>
 <button class="btn" id="moveSelectedAsset" style="width:100%;margin-top:7px">⌖ Correct Selected Location</button>
+<button class="btn danger" type="button" id="removeSelectedAsset" style="width:100%;margin-top:7px">Remove from Map</button>
 <button class="btn" id="jumpAddFieldAsset" style="width:100%;margin-top:7px">＋ New Asset — Tap Map Location</button>
-<div id="fieldModeMsg" class="placement-note" role="status" style="display:none;margin-top:7px"></div></div></div></div>
+<div id="fieldModeMsg" class="placement-note" role="status" style="display:none;margin-top:7px"></div>
+<details id="removedAssets" class="removed-assets" hidden>
+  <summary>Removed assets (<span id="removedAssetCount">0</span>)</summary>
+  <div id="removedAssetList" class="removed-assets-list"></div>
+</details></div></div></div>
 <div class="section-title">ASSET REGISTER</div>
 <div class="card"><div class="card-bd" id="assetRegister"></div></div>
 <div class="section-title">FIELD MAPPING PROGRESS</div>
@@ -377,7 +387,7 @@ body.field-mode .map-wrap{outline:4px solid #f0b429;outline-offset:-4px} body.fi
       <div><b>Access & Security</b><small>User roles and privilege plan</small></div>
       <button type="button" class="btn" id="closeSecurity">×</button>
     </div>
-    <div class="security-note"><b>Important:</b> this screen defines the permission model. True sign-in and server enforcement will activate when the shared backend is connected. Until then, data remains local to this browser.</div>
+    <div class="security-note">The users and permissions listed here are a plan for future sign-in. Map edits are saved in this browser. To remove a marker, select it in Field Mode and choose <b>Remove from Map</b>.</div>
     <div class="field-dialog-bd">
       <label>Name<input id="securityName" placeholder="User name"></label>
       <label>Email<input id="securityEmail" type="email" placeholder="name@example.com"></label>
@@ -475,6 +485,7 @@ const mapDataKey="bppUtilityMapData";
 function normalizeStore(data){
   const defaults={notes:{},noteUpdated:{},maintenance:{},docs:{},status:{},responsibility:{},workorders:{},verification:{},verifiedDate:{},activity:{},profiles:{},relationships:{},customItems:[],securityUsers:[],positions:{}};
   for(const [key,value] of Object.entries(defaults)) data[key] ||= value;
+  if(!Array.isArray(data.removedAssetIds)) data.removedAssetIds=[];
   return data;
 }
 
@@ -491,9 +502,10 @@ function mappedItems(data){
 }
 
 let store=readStore();
-let items=mappedItems(store);
+let allItems=mappedItems(store);
+let items=allItems.filter(item=>!store.removedAssetIds.includes(item.id));
 
-let currentLayer="irrigation", selectedId="Z23", zoom=1;
+let currentLayer="irrigation", selectedId=null, zoom=1;
 let loadedStatus;
 
 const mapImage=document.getElementById("mapImage");
@@ -537,11 +549,17 @@ const newAssetLocation=document.getElementById("newAssetLocation");
 const placeAssetBtn=document.getElementById("placeAsset");
 const cancelPlaceBtn=document.getElementById("cancelPlace");
 const placementMsg=document.getElementById("placementMsg");
+const verifySelectedToday=document.getElementById("verifySelectedToday");
+const moveSelectedAsset=document.getElementById("moveSelectedAsset");
+const removeSelectedAsset=document.getElementById("removeSelectedAsset");
+const removedAssets=document.getElementById("removedAssets");
+const removedAssetList=document.getElementById("removedAssetList");
 let placementPending=false;
 
 function useStore(data){
   store=data;
-  items=mappedItems(data);
+  allItems=mappedItems(data);
+  items=allItems.filter(item=>!data.removedAssetIds.includes(item.id));
   updateCounters();
 }
 
@@ -654,7 +672,8 @@ function renderRelations(){
   rels.forEach(r=>{
     const target=itemById(r.target); if(!target) return;
     const d=document.createElement("div"); d.className="relation";
-    d.innerHTML=`<b>${escapeHtml(r.type)} → ${escapeHtml(displayAssetId(target))} · ${escapeHtml(target.label)}</b><small>Confirmed relationship entered ${escapeHtml(r.date||'')}</small>`;
+    const removed=store.removedAssetIds.includes(target.id)?" · Removed from map":"";
+    d.innerHTML=`<b>${escapeHtml(r.type)} → ${escapeHtml(displayAssetId(target))} · ${escapeHtml(target.label)}</b><small>Confirmed relationship entered ${escapeHtml(r.date||'')}${removed}</small>`;
     const del=document.createElement("button"); del.className="btn"; del.style.marginTop="5px"; del.style.padding="4px 7px"; del.textContent="Remove";
     del.onclick=async()=>{
       await saveStore(data=>{
@@ -706,7 +725,7 @@ function updateCounters(){
   document.getElementById("recordCount").textContent=n;
 }
 
-function itemById(id){ return items.find(x=>x.id===id); }
+function itemById(id){ return allItems.find(x=>x.id===id); }
 
 function buildMarkerClusters(layerItems){
   // Zone-valve labels only. Other nearby asset types never move.
@@ -845,6 +864,14 @@ function syncFilters(){
   });
 }
 
+function renderSelectedMapState(item){
+  const removed=store.removedAssetIds.includes(item.id);
+  detailBadge.textContent=removed?`${item.type} · Removed from map`:item.type;
+  verifySelectedToday.disabled=removed;
+  moveSelectedAsset.disabled=removed;
+  removeSelectedAsset.disabled=removed;
+}
+
 function selectItem(id){
   const item=itemById(id); if(!item) return;
   if(movingAssetId && movingAssetId!==id){
@@ -853,7 +880,7 @@ function selectItem(id){
   }
   selectedId=id;
   detailTitle.textContent=item.label;
-  detailBadge.textContent=item.type;
+  renderSelectedMapState(item);
   const meta=assetTypeMeta[item.cat]||{};
   const isRiser=item.cat==="pressure";
   const sourceName=item.source|| (item.system==="Irrigation" ? "Valve Box Location Guide — Revised 8/30/22" : "BPP property map");
@@ -1115,12 +1142,13 @@ document.getElementById("fieldModeToggle").addEventListener("click",()=>{
   document.body.classList.toggle("field-mode",fieldMode);
   document.getElementById("fieldModePanel").style.display=fieldMode?"block":"none";
   document.getElementById("fieldModeToggle").textContent=fieldMode?"Exit Field Mode":"Enter Field Mode";
-  if(fieldMode) fieldMessage("Tap a blank map location to add a new asset, or select an existing asset to verify or reposition it.");
+  if(fieldMode) fieldMessage("Tap a blank map location to add an asset, or select a marker to verify, move, or remove it.");
 });
-document.getElementById("verifySelectedToday").addEventListener("click",async()=>{
+verifySelectedToday.addEventListener("click",async()=>{
   const item=itemById(selectedId);
   if(!item){fieldMessage("Select an asset first.");return;}
   const saved=await saveStore(data=>{
+    if(data.removedAssetIds.includes(item.id)) return false;
     data.verification[item.id]="Field Verified";
     data.verifiedDate[item.id]=todayStamp();
   });
@@ -1129,7 +1157,7 @@ document.getElementById("verifySelectedToday").addEventListener("click",async()=
   renderMappingQueue();
   fieldMessage(`${displayAssetId(item)} marked Field Verified today.`);
 });
-document.getElementById("moveSelectedAsset").addEventListener("click",()=>{
+moveSelectedAsset.addEventListener("click",()=>{
   const item=itemById(selectedId);
   if(!item || (item.layer||"irrigation")!==currentLayer){
     fieldMessage("Select the asset you want to move on this map layer.");
@@ -1137,6 +1165,62 @@ document.getElementById("moveSelectedAsset").addEventListener("click",()=>{
   }
   movingAssetId=item.id;
   fieldMessage(`Click the corrected location for ${displayAssetId(item)} on the map.`);
+});
+
+async function setAssetRemoved(item,removed){
+  const saved=await saveStore(data=>{
+    if(!sourceItems.some(asset=>asset.id===item.id) && !data.customItems.some(asset=>asset.id===item.id)) return false;
+    if(data.removedAssetIds.includes(item.id)===removed) return;
+    if(removed) data.removedAssetIds.push(item.id);
+    else data.removedAssetIds=data.removedAssetIds.filter(id=>id!==item.id);
+    addActivity(data,item.id,removed?"Removed from Map":"Restored to Map",`${displayAssetId(item)} ${removed?"removed from":"restored to"} the map`);
+  });
+  refreshMapViews();
+  return saved;
+}
+
+function renderRemovedAssets(){
+  const removed=allItems.filter(item=>store.removedAssetIds.includes(item.id));
+  removedAssets.hidden=!removed.length;
+  document.getElementById("removedAssetCount").textContent=removed.length;
+  removedAssetList.replaceChildren();
+  for(const item of removed){
+    const row=document.createElement("div");
+    row.className="record";
+    const name=document.createElement("div");
+    name.textContent=`${displayAssetId(item)} · ${item.label}`;
+    const restore=document.createElement("button");
+    restore.type="button";
+    restore.className="btn";
+    restore.textContent="Restore to Map";
+    restore.setAttribute("aria-label",`Restore ${displayAssetId(item)} ${item.label} to map`);
+    restore.style.marginTop="5px";
+    restore.addEventListener("click",async()=>{
+      restore.disabled=true;
+      const saved=await setAssetRemoved(item,false);
+      if(!saved) return;
+      const restored=itemById(item.id);
+      setLayer(restored.layer||"irrigation");
+      selectItem(restored.id);
+      fieldMessage(`${displayAssetId(restored)} restored to the map.`);
+      const focusTarget=removedAssets.hidden?removeSelectedAsset:removedAssets.querySelector("summary");
+      focusTarget.focus();
+    });
+    row.append(name,restore);
+    removedAssetList.appendChild(row);
+  }
+}
+
+removeSelectedAsset.addEventListener("click",async()=>{
+  const item=itemById(selectedId);
+  if(!item || store.removedAssetIds.includes(item.id)) return;
+  const assetId=displayAssetId(item);
+  if(!confirm(`Remove ${assetId} · ${item.label} from the map?\n\nYou can restore it with its records from Removed assets.`)) return;
+  removeSelectedAsset.disabled=true;
+  const saved=await setAssetRemoved(item,true);
+  if(!saved) return;
+  fieldMessage(`${assetId} removed from the map. You can restore it from Removed assets.`);
+  removedAssets.querySelector("summary").focus();
 });
 
 let fieldClickPoint=null;
@@ -1209,7 +1293,7 @@ stage.addEventListener("click",async ev=>{
   savingLocation=true;
   const saved=await saveStore(data=>{
     const existing=sourceItems.find(asset=>asset.id===item.id)||data.customItems.find(asset=>asset.id===item.id);
-    if(!existing || (data.positions[item.id]?.layer||existing.layer||"irrigation")!==layer) return false;
+    if(!existing || data.removedAssetIds.includes(item.id) || (data.positions[item.id]?.layer||existing.layer||"irrigation")!==layer) return false;
     const updated=nowStamp();
     data.positions[item.id]={x:+x.toFixed(2),y:+y.toFixed(2),layer,updated};
     data.verification[item.id]="Field Verified";
@@ -1300,6 +1384,7 @@ document.getElementById("addRelation").addEventListener("click",async()=>{
   const target=itemById(relationAsset.value); if(!target) return;
   const type=relationType.value;
   const saved=await saveStore(data=>{
+    if(data.removedAssetIds.includes(target.id)) return false;
     const relationships=(data.relationships[id] ||= []);
     if(relationships.some(r=>r.target===target.id && r.type===type)) return;
     relationships.push({target:target.id,type,date:todayStamp(),ts:nowStamp()});
@@ -1335,17 +1420,36 @@ document.getElementById("importFile").addEventListener("change",ev=>{
   r.readAsText(f);
 });
 
+function refreshMapViews(){
+  renderSearch();
+  renderMappingQueue();
+  renderRemovedAssets();
+  if(movingAssetId && store.removedAssetIds.includes(movingAssetId)){
+    movingAssetId=null;
+    fieldMessage("That asset was removed from the map. Select a mapped asset to correct its location.");
+  }
+  const item=itemById(selectedId);
+  if(!item){
+    selectItem((items.find(asset=>asset.id==="Z23") || items[0] || allItems[0]).id);
+    return;
+  }
+  // Keep any unsaved detail-panel inputs while refreshing the displayed map.
+  const pendingTarget=relationAsset.value;
+  renderRelations();
+  if(items.some(asset=>asset.id===pendingTarget)) relationAsset.value=pendingTarget;
+  renderSelectedMapState(item);
+  renderTimeline();
+  renderHotspots();
+}
+
 window.addEventListener("storage",event=>{
   if(event.storageArea!==localStorage || event.key!==mapDataKey) return;
   useStore(readStore());
-  renderSearch();renderMappingQueue();
-  // Keep any unsaved detail-panel inputs while refreshing the displayed map.
-  if(itemById(selectedId)) renderHotspots();
-  else selectItem("Z23");
+  refreshMapViews();
 });
 
 mapImage.src=images.irrigation;
-renderHotspots(); renderSearch(); renderMappingQueue(); selectItem("Z23"); updateCounters();
+refreshMapViews(); updateCounters();
 </script>
 
 </body>
